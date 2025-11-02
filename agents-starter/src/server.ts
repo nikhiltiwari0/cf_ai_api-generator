@@ -1,132 +1,161 @@
-import { routeAgentRequest, type Schedule } from "agents";
+import { ApiRouter } from "./api-router";
 
-import { getSchedulePrompt } from "agents/schedule";
+export { ApiRouter };
 
-import { AIChatAgent } from "agents/ai-chat-agent";
-import {
-  generateId,
-  streamText,
-  type StreamTextOnFinishCallback,
-  stepCountIs,
-  createUIMessageStream,
-  convertToModelMessages,
-  createUIMessageStreamResponse,
-  type ToolSet
-} from "ai";
-import { openai } from "@ai-sdk/openai";
-import { processToolCalls, cleanupMessages } from "./utils";
-import { tools, executions } from "./tools";
-// import { env } from "cloudflare:workers";
-
-const model = openai("gpt-4o-2024-11-20");
-// Cloudflare AI Gateway
-// const openai = createOpenAI({
-//   apiKey: env.OPENAI_API_KEY,
-//   baseURL: env.GATEWAY_BASE_URL,
-// });
-
-/**
- * Chat Agent implementation that handles real-time AI chat interactions
- */
-export class Chat extends AIChatAgent<Env> {
-  /**
-   * Handles incoming chat messages and manages the response stream
-   */
-  async onChatMessage(
-    onFinish: StreamTextOnFinishCallback<ToolSet>,
-    _options?: { abortSignal?: AbortSignal }
-  ) {
-    // const mcpConnection = await this.mcp.connect(
-    //   "https://path-to-mcp-server/sse"
-    // );
-
-    // Collect all tools, including MCP tools
-    const allTools = {
-      ...tools,
-      ...this.mcp.getAITools()
-    };
-
-    const stream = createUIMessageStream({
-      execute: async ({ writer }) => {
-        // Clean up incomplete tool calls to prevent API errors
-        const cleanedMessages = cleanupMessages(this.messages);
-
-        // Process any pending tool calls from previous messages
-        // This handles human-in-the-loop confirmations for tools
-        const processedMessages = await processToolCalls({
-          messages: cleanedMessages,
-          dataStream: writer,
-          tools: allTools,
-          executions
-        });
-
-        const result = streamText({
-          system: `You are a helpful assistant that can do various tasks... 
-
-${getSchedulePrompt({ date: new Date() })}
-
-If the user asks to schedule a task, use the schedule tool to schedule the task.
-`,
-
-          messages: convertToModelMessages(processedMessages),
-          model,
-          tools: allTools,
-          // Type boundary: streamText expects specific tool types, but base class uses ToolSet
-          // This is safe because our tools satisfy ToolSet interface (verified by 'satisfies' in tools.ts)
-          onFinish: onFinish as unknown as StreamTextOnFinishCallback<
-            typeof allTools
-          >,
-          stopWhen: stepCountIs(10)
-        });
-
-        writer.merge(result.toUIMessageStream());
-      }
-    });
-
-    return createUIMessageStreamResponse({ stream });
-  }
-  async executeTask(description: string, _task: Schedule<string>) {
-    await this.saveMessages([
-      ...this.messages,
-      {
-        id: generateId(),
-        role: "user",
-        parts: [
-          {
-            type: "text",
-            text: `Running scheduled task: ${description}`
-          }
-        ],
-        metadata: {
-          createdAt: new Date()
-        }
-      }
-    ]);
-  }
+interface GenerateRequest {
+  description: string;
 }
 
-/**
- * Worker entry point that routes incoming requests to the appropriate handler
- */
+function extractMethodAndPath(description: string): { method: string; path: string } | null {
+  const getMatch = description.match(/GET\s+(?:endpoint\s+(?:at\s+)?)?(\/[\w\/\-]+)/i);
+  if (getMatch) return { method: "GET", path: getMatch[1] };
+
+  const postMatch = description.match(/POST\s+(?:endpoint\s+(?:at\s+)?)?(\/[\w\/\-]+)/i);
+  if (postMatch) return { method: "POST", path: postMatch[1] };
+
+  const pathMatch = description.match(/(?:endpoint\s+(?:at\s+)?)?(\/[\w\/\-]+)/i);
+  if (pathMatch) return { method: "GET", path: pathMatch[1] };
+
+  return null;
+}
+
+async function generateApiResponse(ai: Ai, description: string): Promise<unknown> {
+  const prompt = `You are an API response generator. Convert natural language API descriptions into valid JSON response bodies.
+
+Rules:
+1. Output ONLY valid JSON - no markdown, no explanations, no code blocks
+2. Infer reasonable data types from the description
+3. Generate realistic sample data when quantities are specified
+4. For arrays, generate the exact number of items requested
+5. Use snake_case for JSON keys unless specified otherwise
+
+User Request: ${description}
+
+JSON Response:`;
+
+  const response = await ai.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+    messages: [{ role: "user", content: prompt }],
+    max_tokens: 2048,
+  }) as any;
+
+  console.log("Raw AI response:", JSON.stringify(response));
+
+  if (response.response && typeof response.response === "object") {
+    return response.response;
+  }
+  
+  let jsonText: string;
+  if (typeof response === "string") {
+    jsonText = response;
+  } else if (response.response && typeof response.response === "string") {
+    jsonText = response.response;
+  } else if (response.result && response.result.response) {
+    if (typeof response.result.response === "object") {
+      return response.result.response;
+    }
+    jsonText = String(response.result.response);
+  } else {
+    throw new Error(`Unexpected AI response format: ${JSON.stringify(response)}`);
+  }
+  
+  jsonText = String(jsonText).trim().replace(/^```(?:json)?\n?/, "").replace(/\n?```$/, "");
+
+  return JSON.parse(jsonText);
+}
+
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext) {
     const url = new URL(request.url);
 
-    if (url.pathname === "/check-open-ai-key") {
-      const hasOpenAIKey = !!process.env.OPENAI_API_KEY;
-      return Response.json({
-        success: hasOpenAIKey
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+          "Access-Control-Allow-Headers": "Content-Type",
+        },
       });
     }
-    if (!process.env.OPENAI_API_KEY) {
-      console.error(
-        "OPENAI_API_KEY is not set, don't forget to set it locally in .dev.vars, and use `wrangler secret bulk .dev.vars` to upload it to production"
-      );
+
+    if (url.pathname === "/generate" && request.method === "POST") {
+      try {
+        const body = await request.json() as GenerateRequest;
+        const { description } = body;
+
+        if (!description) {
+          return Response.json(
+            { error: "Description is required" },
+            { 
+              status: 400,
+              headers: { "Access-Control-Allow-Origin": "*" }
+            }
+          );
+        }
+
+        const extracted = extractMethodAndPath(description);
+        if (!extracted) {
+          return Response.json(
+            { error: "Could not extract endpoint path from description. Include a path like /api/users" },
+            { 
+              status: 400,
+              headers: { "Access-Control-Allow-Origin": "*" }
+            }
+          );
+        }
+
+        const { method, path } = extracted;
+        console.log(`Generating API for ${method} ${path}`);
+
+        const jsonResponse = await generateApiResponse(env.AI, description);
+        console.log("AI Response:", JSON.stringify(jsonResponse));
+
+        const id = env.API_ROUTER.idFromName("default");
+        const stub = env.API_ROUTER.get(id);
+
+        const storeResponse = await stub.fetch("http://internal/store-endpoint", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            method,
+            path,
+            response: jsonResponse,
+          }),
+        });
+        
+        const storeResult = await storeResponse.json();
+        console.log("Store result:", JSON.stringify(storeResult));
+
+        const baseUrl = new URL(request.url).origin;
+
+        return Response.json(
+          {
+            success: true,
+            endpoint: { method, path },
+            url: `${baseUrl}${path}`,
+          },
+          { headers: { "Access-Control-Allow-Origin": "*" } }
+        );
+      } catch (error) {
+        console.error("Generate error:", error);
+        const message = error instanceof Error ? error.message : "Unknown error";
+        return Response.json(
+          { error: `Failed to generate API: ${message}` },
+          { 
+            status: 500,
+            headers: { "Access-Control-Allow-Origin": "*" }
+          }
+        );
+      }
     }
-    return (
-      // Route the request to our agent or return 404 if not found
-      (await routeAgentRequest(request, env)) ||
-      new Response("Not found", { status: 404 })
-    );
-  }
+
+    if (url.pathname === "/list-endpoints" && request.method === "GET") {
+      const id = env.API_ROUTER.idFromName("default");
+      const stub = env.API_ROUTER.get(id);
+      return stub.fetch(request);
+    }
+
+    const id = env.API_ROUTER.idFromName("default");
+    const stub = env.API_ROUTER.get(id);
+    return stub.fetch(request);
+  },
 } satisfies ExportedHandler<Env>;

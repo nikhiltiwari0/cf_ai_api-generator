@@ -20,12 +20,8 @@
 	"durable_objects": {
 		"bindings": [
 			{
-				"name": "Chat",
-				"class_name": "Chat"
-			},
-			{
-				"name": "MyAgent",
-				"class_name": "MyAgent"
+				"name": "API_ROUTER",
+				"class_name": "ApiRouter"
 			}
 		]
 	},
@@ -33,8 +29,7 @@
 		{
 			"tag": "v1",
 			"new_sqlite_classes": [
-				"Chat",
-				"MyAgent"
+				"ApiRouter"
 			]
 		}
 	],

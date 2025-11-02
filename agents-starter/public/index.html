@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>API Generator - Create APIs on the Fly</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .container {
+      background: white;
+      border-radius: 16px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+      max-width: 800px;
+      width: 100%;
+      padding: 40px;
+    }
+
+    h1 {
+      color: #2d3748;
+      margin-bottom: 12px;
+      font-size: 32px;
+    }
+
+    .subtitle {
+      color: #718096;
+      margin-bottom: 32px;
+      font-size: 16px;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 120px;
+      padding: 16px;
+      border: 2px solid #e2e8f0;
+      border-radius: 8px;
+      font-size: 15px;
+      font-family: inherit;
+      resize: vertical;
+      transition: border-color 0.2s;
+    }
+
+    textarea:focus {
+      outline: none;
+      border-color: #667eea;
+    }
+
+    button {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+      border: none;
+      padding: 14px 32px;
+      border-radius: 8px;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-top: 16px;
+      width: 100%;
+      transition: transform 0.2s, box-shadow 0.2s;
+    }
+
+    button:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 10px 20px rgba(102, 126, 234, 0.4);
+    }
+
+    button:active {
+      transform: translateY(0);
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    .result {
+      margin-top: 24px;
+      padding: 20px;
+      border-radius: 8px;
+      display: none;
+    }
+
+    .result.success {
+      background: #f0fdf4;
+      border: 2px solid #86efac;
+      display: block;
+    }
+
+    .result.error {
+      background: #fef2f2;
+      border: 2px solid #fca5a5;
+      display: block;
+    }
+
+    .result-title {
+      font-weight: 600;
+      margin-bottom: 12px;
+      font-size: 18px;
+    }
+
+    .success .result-title {
+      color: #166534;
+    }
+
+    .error .result-title {
+      color: #991b1b;
+    }
+
+    .endpoint-url {
+      background: #1e293b;
+      color: #10b981;
+      padding: 12px;
+      border-radius: 6px;
+      font-family: 'Courier New', monospace;
+      font-size: 14px;
+      margin: 12px 0;
+      word-break: break-all;
+    }
+
+    .curl-command {
+      background: #1e293b;
+      color: #e2e8f0;
+      padding: 12px;
+      border-radius: 6px;
+      font-family: 'Courier New', monospace;
+      font-size: 13px;
+      margin: 12px 0;
+      word-break: break-all;
+      line-height: 1.6;
+    }
+
+    .example {
+      background: #f8fafc;
+      padding: 16px;
+      border-radius: 8px;
+      margin-top: 24px;
+      border-left: 4px solid #667eea;
+    }
+
+    .example-title {
+      font-weight: 600;
+      color: #2d3748;
+      margin-bottom: 8px;
+    }
+
+    .example-text {
+      color: #4a5568;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+
+    .spinner {
+      border: 3px solid rgba(255, 255, 255, 0.3);
+      border-top: 3px solid white;
+      border-radius: 50%;
+      width: 20px;
+      height: 20px;
+      animation: spin 1s linear infinite;
+      display: inline-block;
+      margin-right: 8px;
+    }
+
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🚀 API Generator</h1>
+    <p class="subtitle">Describe your API endpoint in plain English, and we'll create it instantly.</p>
+
+    <textarea id="description" placeholder="Example: Create a GET endpoint at /api/users that returns a list of 5 users. Each user should have an id, name, and email."></textarea>
+
+    <button id="generate" onclick="generateApi()">Generate API</button>
+
+    <div id="result" class="result"></div>
+
+    <div class="example">
+      <div class="example-title">Example Prompts:</div>
+      <div class="example-text">
+        • "Create a GET endpoint at /api/users that returns 5 users with id, name, and email"<br>
+        • "POST endpoint for /api/products accepting productName and price"<br>
+        • "GET /api/weather returning temperature, humidity, and conditions"
+      </div>
+    </div>
+  </div>
+
+  <script>
+    async function generateApi() {
+      const description = document.getElementById('description').value.trim();
+      const button = document.getElementById('generate');
+      const resultDiv = document.getElementById('result');
+
+      if (!description) {
+        showError('Please enter a description');
+        return;
+      }
+
+      button.disabled = true;
+      button.innerHTML = '<span class="spinner"></span>Generating...';
+      resultDiv.style.display = 'none';
+
+      try {
+        const response = await fetch('/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ description })
+        });
+
+        const data = await response.json();
+        console.log('Response:', data);
+
+        if (data.success) {
+          showSuccess(data);
+        } else {
+          showError(data.error || 'Failed to generate API');
+        }
+      } catch (error) {
+        console.error('Error:', error);
+        showError('Network error: ' + error.message);
+      } finally {
+        button.disabled = false;
+        button.innerHTML = 'Generate API';
+      }
+    }
+
+    function showSuccess(data) {
+      console.log('showSuccess called', data);
+      const resultDiv = document.getElementById('result');
+      const { method, path } = data.endpoint;
+      const url = data.url;
+
+      resultDiv.className = 'result success';
+      resultDiv.style.display = 'block';
+      resultDiv.innerHTML = `
+        <div class="result-title">✅ API Endpoint Created!</div>
+        <div style="margin: 12px 0;"><strong>Method:</strong> ${method} | <strong>Path:</strong> ${path}</div>
+        <div style="margin: 12px 0;"><strong>Your API is live:</strong></div>
+        <div class="endpoint-url"><a href="${url}" target="_blank" style="color: #10b981; text-decoration: underline; font-weight: bold;">${url}</a></div>
+        <div style="margin-top: 12px;"><strong>Test with curl:</strong></div>
+        <div class="curl-command">curl -X ${method} ${url}</div>
+      `;
+    }
+
+    function showError(message) {
+      console.log('showError called', message);
+      const resultDiv = document.getElementById('result');
+      resultDiv.className = 'result error';
+      resultDiv.style.display = 'block';
+      resultDiv.innerHTML = `
+        <div class="result-title">❌ Error</div>
+        <div>${message}</div>
+      `;
+    }
+
+    document.getElementById('description').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        generateApi();
+      }
+    });
+  </script>
+</body>
+</html>
